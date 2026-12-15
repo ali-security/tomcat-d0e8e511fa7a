@@ -223,6 +223,9 @@ public class TestParameters {
         }
         Assert.assertNotNull(e);
 
+        // A rejected parameter must not be counted
+        Assert.assertEquals(2, p.size());
+
         // Check current parameters remain unaffected
         names = p.getParameterNames();
         Assert.assertTrue(names.hasMoreElements());
