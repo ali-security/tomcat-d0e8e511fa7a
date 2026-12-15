@@ -283,4 +283,63 @@ public class TestHttp2Section_6_9 extends Http2TestBase {
                 output.getTrace());
 
     }
+
+
+    /*
+     * The client never acknowledges the server's SETTINGS frame. The
+     * configured (smaller than default) initial window size must still be
+     * enforced for request bodies.
+     */
+    @Test
+    public void testInitialWindowSizeWithoutSettingsAck() throws Exception {
+        // http2Connect() - modified
+        enableHttp2();
+        http2Protocol.setInitialWindowSize(4 * 1024);
+        configureAndStartWebApplication();
+        openClientConnection();
+        // Do not ACK the server's SETTINGS frame
+        output.setAckSettings(false);
+        doHttpUpgrade();
+        sendClientPreface();
+
+        // validateHttp2InitialResponse() - modified
+        parser.readFrame();
+        parser.readFrame();
+        parser.readFrame();
+        parser.readFrame();
+        parser.readFrame();
+
+        // Order of settings within the SETTINGS frame is not fixed
+        String trace = output.getTrace();
+        Assert.assertTrue(trace, trace.contains("0-Settings-[4]-[4096]\n"));
+        Assert.assertTrue(trace, trace.contains("0-Settings-End\n"));
+        Assert.assertTrue(trace, trace.contains("0-Settings-Ack\n"));
+        Assert.assertTrue(trace, trace.endsWith(getSimpleResponseTrace(1)));
+        output.clearTrace();
+
+        // Send a request body larger than the configured initial window size
+        // but smaller than the default initial window size.
+        byte[] headersFrameHeader = new byte[9];
+        ByteBuffer headersPayload = ByteBuffer.allocate(128);
+        byte[] dataFrameHeader = new byte[9];
+        ByteBuffer dataPayload = ByteBuffer.allocate(8 * 1024);
+
+        buildPostRequest(headersFrameHeader, headersPayload, false,
+                dataFrameHeader, dataPayload, null, 3);
+
+        writeFrame(headersFrameHeader, headersPayload);
+        writeFrame(dataFrameHeader, dataPayload);
+
+        // Expecting
+        // WINDOW_UPDATE(s) for the swallowed request body
+        // 1 * error
+        int frames = 0;
+        while (!output.getTrace().contains("3-RST-") && frames < 3) {
+            parser.readFrame();
+            frames++;
+        }
+
+        Assert.assertTrue(output.getTrace(),
+                output.getTrace().contains("3-RST-[" + Http2Error.FLOW_CONTROL_ERROR.getCode() + "]\n"));
+    }
 }
