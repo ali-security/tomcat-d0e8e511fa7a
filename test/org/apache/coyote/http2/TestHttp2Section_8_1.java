@@ -16,6 +16,7 @@
  */
 package org.apache.coyote.http2;
 
+import java.io.File;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
@@ -26,6 +27,10 @@ import org.junit.Test;
 import org.apache.catalina.connector.Connector;
 import org.apache.catalina.startup.Tomcat;
 import org.apache.coyote.ContinueResponseTiming;
+import org.apache.tomcat.util.net.SSLHostConfig;
+import org.apache.tomcat.util.net.SSLHostConfigCertificate;
+import org.apache.tomcat.util.net.SSLHostConfigCertificate.Type;
+import org.apache.tomcat.util.net.TesterSupport;
 
 /**
  * Unit tests for Section 8.1 of
@@ -406,6 +411,73 @@ public class TestHttp2Section_8_1 extends Http2TestBase {
 
         String trace = output.getTrace();
         Assert.assertTrue(trace, trace.contains("0-Goaway-[1]-[9]"));
+    }
+
+
+    @Test
+    public void testAuthoritySniDefault() throws Exception {
+        doTestHostSni(":authority", "localhost", true);
+    }
+
+
+    @Test
+    public void testAuthoritySniMismatch() throws Exception {
+        doTestHostSni(":authority", "foobar", false);
+    }
+
+
+    @Test
+    public void testAuthoritySniMismatchUpperCase() throws Exception {
+        doTestHostSni(":authority", "FOOBAR", false);
+    }
+
+
+    @Test
+    public void testHostHeaderSniMismatch() throws Exception {
+        doTestHostSni("host", "foobar", false);
+    }
+
+
+    private void doTestHostSni(String headerName, String hostName, boolean expectOk) throws Exception {
+        enableHttp2(true);
+
+        // Add a second TLS configuration, distinct from the default one, for foobar
+        SSLHostConfig sslHostConfig = new SSLHostConfig();
+        SSLHostConfigCertificate certificate = new SSLHostConfigCertificate(sslHostConfig, Type.UNDEFINED);
+        sslHostConfig.addCertificate(certificate);
+        certificate.setCertificateKeystoreFile(new File(TesterSupport.LOCALHOST_RSA_JKS).getAbsolutePath());
+        certificate.setCertificateKeystorePassword(TesterSupport.JKS_PASS);
+        sslHostConfig.setHostName("foobar");
+        getTomcatInstance().getConnector().addSslHostConfig(sslHostConfig);
+
+        configureAndStartWebApplication();
+        // No SNI is sent for localhost so the default TLS configuration is used
+        openClientConnection(true);
+        doHttpUpgrade();
+        sendClientPreface();
+        validateHttp2InitialResponse();
+
+        List<Header> headers = new ArrayList<>(4);
+        headers.add(new Header(":method", "GET"));
+        headers.add(new Header(":scheme", "https"));
+        headers.add(new Header(":path", "/simple"));
+        headers.add(new Header(headerName, hostName + ":" + getPort()));
+
+        byte[] headersFrameHeader = new byte[9];
+        ByteBuffer headersPayload = ByteBuffer.allocate(128);
+
+        buildGetRequest(headersFrameHeader, headersPayload, null, headers , 3);
+
+        writeFrame(headersFrameHeader, headersPayload);
+
+        parser.readFrame();
+
+        String trace = output.getTrace();
+        if (expectOk) {
+            Assert.assertTrue(trace, trace.contains("3-Header-[:status]-[200]"));
+        } else {
+            Assert.assertTrue(trace, trace.contains("0-Goaway-[1]-[9]"));
+        }
     }
 
 
